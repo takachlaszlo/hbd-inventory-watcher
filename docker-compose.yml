@@ -1,0 +1,28 @@
+version: "3.8"
+
+services:
+  watcher:
+    build: .
+    init: true
+    restart: unless-stopped
+    shm_size: "256m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "${SMTP_HOST:?SMTP_HOST is required}:${SMTP_IP:?SMTP_IP is required}"
+    environment:
+      SMTP_HOST: "${SMTP_HOST:?SMTP_HOST is required}"
+      SMTP_PORT: "${SMTP_PORT:-587}"
+      SMTP_USER: "${SMTP_USER:?SMTP_USER is required}"
+      SMTP_CERT_SHA256: "${SMTP_CERT_SHA256:?SMTP_CERT_SHA256 is required}"
+      SMTP_PASSWORD_FILE: /run/hbd-mail/smtp-password.txt
+      MAIL_FROM: "${MAIL_FROM:?MAIL_FROM is required}"
+      MAIL_TO: "${MAIL_TO:?MAIL_TO is required}"
+    volumes:
+      - ./mail:/run/hbd-mail:ro
+      - state:/state
+
+volumes:
+  state:
