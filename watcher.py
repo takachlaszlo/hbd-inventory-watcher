@@ -1,4 +1,4 @@
-"""Check the Netherlands 10Gbit catalog and email newly available offers."""
+"""Check dedicated-server catalogs and email newly available offers."""
 
 import argparse
 from contextlib import closing, suppress
@@ -20,17 +20,44 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
 
-STORE_URL = "https://my.hostingby.design/index.php?rp=/store/lsw-10gbit"
-STORE_ROUTE = "/store/lsw-10gbit"
-STORE_TITLE = "Netherlands - 10Gbit servers"
 PRODUCT_ID = re.compile(r"product[0-9]+")
 INTERVAL_SECONDS = 3600
-STATE_FILE = Path("/state/notified.json")
-LOG = logging.getLogger("hbd-inventory")
+STATE_DIR = Path("/state")
+LOG = logging.getLogger("inventory")
 
 
 class CheckError(Exception):
     """The catalog could not be read as a complete stock snapshot."""
+
+
+@dataclass(frozen=True)
+class Catalog:
+    url: str
+    title: str
+    label: str
+    state_file: str
+
+
+CATALOGS = (
+    Catalog(
+        "https://my.hostingby.design/index.php?rp=/store/lsw-10gbit",
+        "Netherlands - 10Gbit servers",
+        "Hostingby.design NL 10 Gbit/s",
+        "notified.json",
+    ),
+    Catalog(
+        "https://www.seedhost.eu/client-area/store/10gbps-servers",
+        "10Gbps servers",
+        "SeedHost 10 Gbps",
+        "seedhost-10gbps.json",
+    ),
+    Catalog(
+        "https://www.seedhost.eu/client-area/store/25gbps-servers",
+        "25Gbps servers",
+        "SeedHost 25 Gbps",
+        "seedhost-25gbps.json",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -42,18 +69,21 @@ class Offer:
     url: str
 
 
-def catalog_route(url: str) -> str:
+def catalog_route(url: str, host: str) -> str:
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.netloc != "my.hostingby.design":
+    if parts.scheme != "https" or parts.netloc != host:
         return ""
     return parse_qs(parts.query).get("rp", [parts.path])[0].rstrip("/")
 
 
-def read_catalog(page) -> list[Offer]:
-    if catalog_route(page.url) != STORE_ROUTE:
+def read_catalog(page, catalog: Catalog) -> list[Offer]:
+    host = urlsplit(catalog.url).netloc
+    route = catalog_route(catalog.url, host)
+    if catalog_route(page.url, host) != route:
         raise CheckError("A böngésző másik oldalra került.")
-    if STORE_TITLE not in page.get_by_role("heading", level=1).all_inner_texts():
-        raise CheckError("A holland 10 Gbit/s kategória címe hiányzik.")
+    headings = page.get_by_role("heading", level=1).all_inner_texts()
+    if catalog.title not in {" ".join(heading.split()) for heading in headings}:
+        raise CheckError("A rendelt szerverkategória címe hiányzik.")
 
     rows = page.locator("#products .package").evaluate_all(
         """cards => cards.map(card => ({
@@ -76,30 +106,25 @@ def read_catalog(page) -> list[Offer]:
                 or not row.get("name") or quantity is None):
             raise CheckError(f"Hiányos vagy ismeretlen termékkártya ({product_id!r}).")
         seen.add(product_id)
-        url = urljoin(STORE_URL, row.get("href") or "")
-        if not catalog_route(url).startswith(STORE_ROUTE + "/"):
-            url = STORE_URL
+        url = urljoin(catalog.url, row.get("href") or "")
+        if not catalog_route(url, host).startswith(route + "/"):
+            url = catalog.url
         price = " ".join((row.get("price") or "").split())
         offers.append(Offer(product_id, row["name"], int(quantity[1]), price, url))
     return offers
 
 
-def fetch_catalog() -> list[Offer]:
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(channel="chromium", headless=False)
-        try:
-            page = browser.new_page(locale="en-US")
-            page.goto(STORE_URL, wait_until="domcontentloaded", timeout=30_000)
-            # The site may first show its own browser check and then reload.
-            page.locator("#products .package-qty").first.wait_for(timeout=45_000)
-            return read_catalog(page)
-        except BrowserError as exc:
-            raise CheckError(
-                f"A terméklista nem töltődött be. Oldalcím: {page.title()!r}. "
-                "A készlet ellenőrzése sikertelen."
-            ) from exc
-        finally:
-            browser.close()
+def fetch_catalog(browser, catalog: Catalog) -> list[Offer]:
+    page = browser.new_page(locale="en-US")
+    try:
+        page.goto(catalog.url, wait_until="domcontentloaded", timeout=30_000)
+        # A browser check may be shown before the catalog reloads.
+        page.locator("#products .package-qty").first.wait_for(timeout=45_000)
+        return read_catalog(page, catalog)
+    except BrowserError as exc:
+        raise CheckError("A terméklista nem töltődött be.") from exc
+    finally:
+        page.close()
 
 
 def send_mail(subject: str, body: str) -> None:
@@ -159,7 +184,7 @@ def load_state(path: Path) -> set[str]:
     return set(values)
 
 
-def notify_new_stock(offers: list[Offer], path: Path) -> None:
+def notify_new_stock(catalog: Catalog, offers: list[Offer], path: Path) -> None:
     notified = load_state(path)
     available = {offer.id for offer in offers if offer.quantity > 0}
     remaining = notified & available
@@ -167,8 +192,8 @@ def notify_new_stock(offers: list[Offer], path: Path) -> None:
         save_state(path, remaining)
 
     new_offers = [offer for offer in offers if offer.id in available - remaining]
-    LOG.info("%d konfiguráció, ebből %d készleten, %d újonnan elérhető.",
-             len(offers), len(available), len(new_offers))
+    LOG.info("%s: %d konfiguráció, ebből %d készleten, %d újonnan elérhető.",
+             catalog.label, len(offers), len(available), len(new_offers))
     if not new_offers:
         return
 
@@ -177,12 +202,35 @@ def notify_new_stock(offers: list[Offer], path: Path) -> None:
         for offer in new_offers
     ]
     send_mail(
-        f"Hostingby.design NL 10 Gbit/s – {len(new_offers)} elérhető konfiguráció",
-        "A következő holland 10 Gbit/s szerverkonfigurációk elérhetők:\n\n"
-        + "\n\n".join(details) + f"\n\nTeljes kínálat: {STORE_URL}\n",
+        f"{catalog.label} – {len(new_offers)} elérhető konfiguráció",
+        f"{catalog.label} – készleten lévő dedikált szerverek:\n\n"
+        + "\n\n".join(details) + f"\n\nTeljes kínálat: {catalog.url}\n",
     )
     save_state(path, available)
-    LOG.info("A MailPlus átvette a készletértesítést.")
+    LOG.info("%s: a MailPlus átvette a készletértesítést.", catalog.label)
+
+
+def check_catalogs(*, check_only: bool) -> int:
+    failed = False
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chromium", headless=False)
+        try:
+            for catalog in CATALOGS:
+                try:
+                    offers = fetch_catalog(browser, catalog)
+                    if check_only:
+                        for offer in offers:
+                            print(f"{catalog.label} | {offer.id}: {offer.quantity} db | "
+                                  f"{offer.name} | {offer.price}")
+                    else:
+                        notify_new_stock(catalog, offers, STATE_DIR / catalog.state_file)
+                except (CheckError, BrowserError, OSError, smtplib.SMTPException,
+                        ValueError, KeyError) as exc:
+                    failed = True
+                    LOG.error("%s: sikertelen ellenőrzés vagy levélküldés: %s", catalog.label, exc)
+        finally:
+            browser.close()
+    return int(failed)
 
 
 def main() -> int:
@@ -195,15 +243,13 @@ def main() -> int:
 
     try:
         if args.check:
-            for offer in fetch_catalog():
-                print(f"{offer.id}: {offer.quantity} db | {offer.name} | {offer.price}")
-            return 0
+            return check_catalogs(check_only=True)
         if args.test_email:
-            send_mail("Hostingby.design NL 10 Gbit/s – SMTP-próba",
+            send_mail("Dedikált szerver készletfigyelő – SMTP-próba",
                       "A NAS-on futó készletfigyelő próbaüzenete.")
             LOG.info("A MailPlus átvette a próbaüzenetet.")
             return 0
-    except (CheckError, BrowserError, OSError, smtplib.SMTPException, ValueError, KeyError) as exc:
+    except (BrowserError, OSError, smtplib.SMTPException, ValueError, KeyError) as exc:
         LOG.error("%s", exc)
         return 1
 
@@ -211,9 +257,9 @@ def main() -> int:
     while True:
         started = time.monotonic()
         try:
-            notify_new_stock(fetch_catalog(), STATE_FILE)
-        except (CheckError, BrowserError, OSError, smtplib.SMTPException, ValueError, KeyError) as exc:
-            LOG.error("Sikertelen ellenőrzés vagy levélküldés: %s", exc)
+            check_catalogs(check_only=False)
+        except (BrowserError, OSError) as exc:
+            LOG.error("A böngésző futtatása sikertelen: %s", exc)
         time.sleep(max(0, INTERVAL_SECONDS - (time.monotonic() - started)))
 
 

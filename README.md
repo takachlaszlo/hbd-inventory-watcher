@@ -1,8 +1,10 @@
-# Hostingby.design NL 10 Gbit/s készletfigyelő
+# Dedikált szerverek készletfigyelője
 
-A figyelő induláskor, majd 60 percenként megnyitja a holland 10 Gbit/s kategóriát. A termékkártyán megjelenő darabszám alapján küld levelet. Az első ellenőrzéskor minden készleten lévő konfiguráció bekerül a levélbe. Újabb levél akkor érkezik, ha új konfiguráció jelenik meg készleten, vagy egy korábban elfogyott konfiguráció visszatér. A levélben szerepel a darabszám, a megjelenített ár és a terméklink.
+A figyelő induláskor, majd 60 percenként ellenőrzi a dedikált szerverek készletét a [Hostingby.design holland 10 Gbit/s](https://my.hostingby.design/index.php?rp=/store/lsw-10gbit), a [SeedHost 10 Gbps](https://www.seedhost.eu/client-area/store/10gbps-servers) és a [SeedHost 25 Gbps](https://www.seedhost.eu/client-area/store/25gbps-servers) rendelési oldalán.
 
-Az értesített tételeket a külön Docker-kötet tárolja, így a konténer újraindítása után ugyanarról a készletről nem érkezik újabb levél. Oldalbetöltési vagy feldolgozási hiba esetén a napló jelzi a sikertelen ellenőrzést. Ha a MailPlus visszautasítja a levelet, a következő ellenőrzéskor újra megkísérli a küldést, amennyiben a termék továbbra is elérhető.
+Kategóriánként egy levélben érkeznek az újonnan készletre kerülő konfigurációk. Egy újonnan felvett kategória első ellenőrzésekor az összes készleten lévő konfiguráció bekerül a levélbe. A levél tartalmazza a darabszámot, a megjelenített árat és a terméklinket.
+
+Az értesített tételeket a Docker-kötet kategóriánként tárolja, így a konténer újraindítása és a változatlan elérhetőség mellett a darabszám módosulása sem vált ki ismételt levelet. Ha egy kategória ellenőrzése sikertelen, megmarad az előző állapota és a többi kategória ellenőrzése folytatódik. Sikertelen levélküldés után a figyelő a következő ellenőrzéskor próbálkozik újra, ha a termék továbbra is elérhető.
 
 ## Telepítés Synology Container Managerben
 
@@ -23,4 +25,4 @@ docker compose run --rm watcher --check
 docker compose run --rm watcher --test-email
 ```
 
-[Figyelt rendelési oldal](https://my.hostingby.design/index.php?rp=/store/lsw-10gbit) · [Synology Container Manager dokumentáció](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project)
+[Synology Container Manager dokumentáció](https://kb.synology.com/en-global/DSM/help/ContainerManager/docker_project)
